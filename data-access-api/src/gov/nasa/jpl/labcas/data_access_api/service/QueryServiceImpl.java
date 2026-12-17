@@ -4,7 +4,11 @@ import gov.nasa.jpl.labcas.data_access_api.utils.Parameters;
 
 import java.io.UnsupportedEncodingException;
 import java.net.URLDecoder;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.logging.Logger;
 
 import javax.servlet.http.HttpServletRequest;
@@ -35,13 +39,28 @@ public class QueryServiceImpl extends SolrProxy implements QueryService {
 	private final static String MAX_SOLR_ROWS_PROPERTY = "max_solr_rows";
 	private final int maxRows;
 
-	// Parameters that could be used for SSRF attacks - these will be filtered out
-	private final static String[] DANGEROUS_PARAMETERS = new String[] {
-		"shards",           // Can point to arbitrary Solr servers
-		"shards.qt",        // Can specify query template on remote shards
-		"stream.url",       // Can stream from arbitrary URLs
-		"stream.file",      // Can read arbitrary files
-		"stream.body"       // Can execute arbitrary code
+	// Allowlist of Solr query parameter names forwarded to /select (VDP-3740).
+	// Using an allowlist instead of a denylist prevents parameter smuggling via
+	// parameters parsed from values (e.g., Solr's "json" request parameter) and
+	// blocks dangerous or unexpected parameters (e.g., qt, shards, stream.*).
+	private final static Set<String> ALLOWED_PARAMETERS = Collections.unmodifiableSet(
+		new HashSet<String>(Arrays.asList(
+			"q",
+			"fq",
+			"fl",
+			"sort",
+			"start",
+			"rows",
+			"wt",
+			"indent",
+			"facet"
+		))
+	);
+
+	// Allowed prefixes for facet parameters (e.g., facet.field, f.<field>.facet.limit)
+	private final static String[] ALLOWED_PARAMETER_PREFIXES = new String[] {
+		"facet.",
+		"f."
 	};
 
 	public QueryServiceImpl() {
@@ -132,7 +151,7 @@ public class QueryServiceImpl extends SolrProxy implements QueryService {
 				}
 			}
 			
-			// Filter out dangerous parameters that could be used for SSRF attacks
+			// Keep only allowlisted query parameters (VDP-3740)
 			String safeQueryString = buildSafeQueryString(httpRequest);
 			String accessControlString = getAccessControlString(requestContext);
 			
@@ -179,11 +198,29 @@ public class QueryServiceImpl extends SolrProxy implements QueryService {
 	}
 	
 	/**
-	 * Builds a safe query string by filtering out dangerous parameters that could be used
-	 * for SSRF attacks (e.g., shards, stream.url, etc.).
+	 * Returns true if the given Solr query parameter name is permitted by the allowlist.
+	 */
+	static boolean isAllowedParameter(String paramName) {
+		if (paramName == null || paramName.isEmpty()) {
+			return false;
+		}
+		if (ALLOWED_PARAMETERS.contains(paramName)) {
+			return true;
+		}
+		for (String prefix : ALLOWED_PARAMETER_PREFIXES) {
+			if (paramName.startsWith(prefix)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Builds a safe query string by retaining only allowlisted parameters (VDP-3740).
+	 * Any other parameter (such as json, qt, shards, stream.*) is dropped and logged.
 	 * 
 	 * @param httpRequest
-	 * @return A safe query string with dangerous parameters removed
+	 * @return A safe query string containing only allowlisted parameters
 	 */
 	private String buildSafeQueryString(HttpServletRequest httpRequest) throws UnsupportedEncodingException {
 		StringBuilder safeQuery = new StringBuilder();
@@ -193,29 +230,21 @@ public class QueryServiceImpl extends SolrProxy implements QueryService {
 		while (paramNames.hasMoreElements()) {
 			String paramName = paramNames.nextElement();
 			
-			// Check if this parameter is dangerous
-			boolean isDangerous = false;
-			for (String dangerous : DANGEROUS_PARAMETERS) {
-				// Check exact match or if parameter starts with dangerous prefix (e.g., "shards.qt")
-				if (paramName.equals(dangerous) || paramName.startsWith(dangerous + ".")) {
-					isDangerous = true;
-					LOG.warning("⚠️ Blocked dangerous parameter: " + paramName);
-					break;
-				}
+			if (!isAllowedParameter(paramName)) {
+				LOG.warning("⚠️ Blocked disallowed parameter: " + paramName);
+				continue;
 			}
 			
-			if (!isDangerous) {
-				String[] values = httpRequest.getParameterValues(paramName);
-				for (String value : values) {
-					if (!first) {
-						safeQuery.append("&");
-					}
-					first = false;
-					// URL-encode parameter name and value
-					safeQuery.append(UrlUtils.encode(paramName));
-					safeQuery.append("=");
-					safeQuery.append(UrlUtils.encode(value));
+			String[] values = httpRequest.getParameterValues(paramName);
+			for (String value : values) {
+				if (!first) {
+					safeQuery.append("&");
 				}
+				first = false;
+				// URL-encode parameter name and value
+				safeQuery.append(UrlUtils.encode(paramName));
+				safeQuery.append("=");
+				safeQuery.append(UrlUtils.encode(value));
 			}
 		}
 		
