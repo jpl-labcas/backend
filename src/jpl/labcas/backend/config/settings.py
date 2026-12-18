@@ -88,7 +88,8 @@ class Settings(BaseSettings):
     ldap_user_base: str | None = Field(None, alias='LABCAS_LDAP_USER_BASE')
     ldap_group_base: str | None = Field(None, alias='LABCAS_LDAP_GROUP_BASE')
     ldap_connect_timeout_seconds: float = Field(5.0, gt=0.0, alias='LABCAS_LDAP_CONNECT_TIMEOUT_SECONDS')
-    ldap_receive_timeout_seconds: float = Field(10.0, gt=0.0, alias='LABCAS_LDAP_RECEIVE_TIMEOUT_SECONDS')
+    # ldap3 packs this into SO_RCVTIMEO with struct.pack('LL', ...), so it must be an int.
+    ldap_receive_timeout_seconds: int = Field(10, ge=1, alias='LABCAS_LDAP_RECEIVE_TIMEOUT_SECONDS')
     ldap_retry_attempts: int = Field(3, ge=1, alias='LABCAS_LDAP_RETRY_ATTEMPTS')
     ldap_retry_base_delay_seconds: float = Field(0.25, ge=0.0, alias='LABCAS_LDAP_RETRY_BASE_DELAY_SECONDS')
     ldap_cache_ttl_seconds: float = Field(60.0, ge=0.0, alias='LABCAS_LDAP_CACHE_TTL_SECONDS')

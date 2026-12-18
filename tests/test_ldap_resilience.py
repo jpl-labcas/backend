@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import socket
+import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -12,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from ldap3.core.exceptions import (
     LDAPBindError,
+    LDAPCommunicationError,
     LDAPResponseTimeoutError,
     LDAPSessionTerminatedByServerError,
     LDAPSocketReceiveError,
@@ -48,7 +51,7 @@ def _make_settings(**overrides: object) -> Settings:
         "ldap_user_base": "ou=users,dc=example,dc=com",
         "ldap_group_base": "ou=groups,dc=example,dc=com",
         "ldap_connect_timeout_seconds": 5.0,
-        "ldap_receive_timeout_seconds": 10.0,
+        "ldap_receive_timeout_seconds": 10,
         "ldap_retry_attempts": 3,
         "ldap_retry_base_delay_seconds": 0.25,
         "ldap_cache_ttl_seconds": 60.0,
@@ -186,7 +189,7 @@ def test_authenticate_raises_on_persistent_socket_receive_error() -> None:
 
 def test_timeouts_passed_to_server_and_connection() -> None:
     provider = LdapDirectoryProvider(
-        settings=_make_settings(ldap_connect_timeout_seconds=3.5, ldap_receive_timeout_seconds=7.5)
+        settings=_make_settings(ldap_connect_timeout_seconds=3.5, ldap_receive_timeout_seconds=7)
     )
     user = DirectoryUser(username="alice", dn=USER_DN)
     ok_conn = _make_profile_connection()
@@ -198,7 +201,47 @@ def test_timeouts_passed_to_server_and_connection() -> None:
         provider.get_groups(user)
 
     assert mock_server.call_args.kwargs["connect_timeout"] == 3.5
-    assert mock_conn.call_args.kwargs["receive_timeout"] == 7.5
+    assert mock_conn.call_args.kwargs["receive_timeout"] == 7
+    assert isinstance(mock_conn.call_args.kwargs["receive_timeout"], int)
+
+
+@pytest.fixture
+def reset_ldap_port() -> Iterator[int]:
+    """Yield the port of a local TCP listener that accepts and immediately closes connections."""
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.bind(("127.0.0.1", 0))
+    server.listen(16)
+    stop = threading.Event()
+
+    def _serve() -> None:
+        server.settimeout(0.1)
+        while not stop.is_set():
+            try:
+                client, _ = server.accept()
+            except (TimeoutError, OSError):
+                continue
+            client.close()
+
+    thread = threading.Thread(target=_serve, daemon=True)
+    thread.start()
+    try:
+        yield server.getsockname()[1]
+    finally:
+        stop.set()
+        thread.join(timeout=1)
+        server.close()
+
+
+def test_real_ldap3_socket_open_accepts_configured_timeouts(reset_ldap_port: int) -> None:
+    """Exercise ldap3's real socket setup, which rejects a non-integer receive_timeout on Linux and macOS."""
+    provider = LdapDirectoryProvider(
+        settings=_make_settings(ldap_uri=f"ldap://127.0.0.1:{reset_ldap_port}", ldap_retry_attempts=2)
+    )
+
+    with pytest.raises(DirectoryUnavailableError) as exc_info:
+        provider.authenticate("alice", "secret")
+
+    assert isinstance(exc_info.value.__cause__, LDAPCommunicationError)
 
 
 def test_cache_hit_makes_no_ldap_call_and_shares_profile() -> None:
