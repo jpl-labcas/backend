@@ -9,6 +9,7 @@ from typing import Optional
 
 import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import (
     FileResponse,
     JSONResponse,
@@ -162,7 +163,7 @@ def create_router() -> APIRouter:
             )
 
         # Authenticate user
-        user = directory.authenticate(auth_username, auth_password)
+        user = await run_in_threadpool(directory.authenticate, auth_username, auth_password)
         if not user:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -174,7 +175,7 @@ def create_router() -> APIRouter:
         # but access control treats them as guests until biokey pending is "false".
         subject = user.dn
         token = jwt_manager.issue_token(subject)
-        if directory.is_pending(user):
+        if await run_in_threadpool(directory.is_pending, user):
             LOG.info("Issued JWT for pending subject=%s (guest-equivalent access)", subject)
         else:
             LOG.info("Issued JWT token for subject=%s", subject)

@@ -18,10 +18,12 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from .api import create_router
 from .config import Settings, get_settings, set_env_file
+from .directory import DirectoryUnavailableError
 from .logging_config import configure_logging
 
 LOG = logging.getLogger(__name__)
@@ -149,6 +151,23 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     )
 
     app.state.settings = settings
+
+    @app.exception_handler(DirectoryUnavailableError)
+    async def handle_directory_unavailable(
+        request: Request, exc: DirectoryUnavailableError
+    ) -> JSONResponse:
+        LOG.warning(
+            'Directory unavailable during %s (%s %s): %s',
+            exc.operation or 'unknown',
+            request.method,
+            request.url.path,
+            exc,
+        )
+        return JSONResponse(
+            status_code=503,
+            content={'detail': 'Directory temporarily unavailable'},
+            headers={'Retry-After': '5'},
+        )
 
     @app.middleware('http')
     async def strip_trailing_slash(request, call_next):

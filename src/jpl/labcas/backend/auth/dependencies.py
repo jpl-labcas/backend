@@ -10,7 +10,13 @@ from typing import List, Optional
 from fastapi import Depends, HTTPException, Request, status
 
 from ..config import Settings, get_settings
-from ..directory import DirectoryProvider, DirectoryUser, LdapDirectoryProvider, MockDirectoryProvider
+from ..directory import (
+    DirectoryProvider,
+    DirectoryUnavailableError,
+    DirectoryUser,
+    LdapDirectoryProvider,
+    MockDirectoryProvider,
+)
 from .jwt_manager import JwtManager
 
 _logger = logging.getLogger(__name__)
@@ -138,6 +144,8 @@ def _security_context_from_basic(
 
     except HTTPException:
         raise
+    except DirectoryUnavailableError:
+        raise
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -160,7 +168,7 @@ def _get_jwt_from_cookies(request: Request) -> str | None:
     return None
 
 
-async def get_security_context(
+def get_security_context(
     request: Request,
     directory: DirectoryProvider = Depends(get_directory_provider),
     jwt_manager: JwtManager = Depends(get_jwt_manager),
@@ -184,6 +192,8 @@ async def get_security_context(
             if context is not None:
                 return context
             # Pending account: fall through to guest access
+        except DirectoryUnavailableError:
+            raise
         except Exception:
             # If token verification fails, fall through to guest access
             pass
@@ -198,6 +208,8 @@ async def get_security_context(
             if context is not None:
                 return context
             # Pending account: fall through to guest access
+        except DirectoryUnavailableError:
+            raise
         except Exception:
             # If token verification fails, fall through to guest access
             pass
@@ -214,7 +226,7 @@ async def get_security_context(
     return SecurityContext(subject=GUEST_USER_DN, groups=[], token=None)
 
 
-async def require_authenticated_user(
+def require_authenticated_user(
     request: Request,
     directory: DirectoryProvider = Depends(get_directory_provider),
     jwt_manager: JwtManager = Depends(get_jwt_manager),
@@ -245,6 +257,8 @@ async def require_authenticated_user(
             return context
         except HTTPException:
             raise
+        except DirectoryUnavailableError:
+            raise
         except Exception as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -261,6 +275,8 @@ async def require_authenticated_user(
             assert context is not None
             return context
         except HTTPException:
+            raise
+        except DirectoryUnavailableError:
             raise
         except Exception as exc:
             raise HTTPException(

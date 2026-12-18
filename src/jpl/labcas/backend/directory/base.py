@@ -7,6 +7,14 @@ from datetime import datetime, timezone
 from typing import Protocol, runtime_checkable
 
 
+class DirectoryUnavailableError(RuntimeError):
+    """Raised when the backing directory service is temporarily unreachable."""
+
+    def __init__(self, message: str = "Directory temporarily unavailable", *, operation: str | None = None) -> None:
+        super().__init__(message)
+        self.operation = operation
+
+
 @dataclass(slots=True)
 class DirectoryUser:
     """Representation of an authenticated directory user."""

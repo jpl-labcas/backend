@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
+from jpl.labcas.backend.config.settings import Settings
 from jpl.labcas.backend.directory.base import DirectoryUser
 from jpl.labcas.backend.directory.biokey import is_pending, parse_biokey
-from jpl.labcas.backend.directory.ldap import LdapDirectoryProvider
+from jpl.labcas.backend.directory.ldap import LdapDirectoryProvider, _UserProfile, clear_profile_cache
 from jpl.labcas.backend.directory.mock import MockDirectoryProvider
+
+
+@pytest.fixture(autouse=True)
+def _clear_ldap_cache() -> None:
+    clear_profile_cache()
 
 
 @pytest.mark.parametrize(
@@ -67,37 +73,33 @@ def test_mock_directory_set_pending() -> None:
     assert directory.is_pending(user) is False
 
 
+def _ldap_settings() -> Settings:
+    return Settings(
+        ldap_uri="ldaps://ldap.example.com",
+        ldap_bind_dn="cn=admin",
+        ldap_password="secret",
+    )
+
+
 def test_ldap_is_pending_approved() -> None:
-    settings = MagicMock()
-    settings.ldap_uri = "ldaps://ldap.example.com"
-    settings.ldap_bind_dn = "cn=admin"
-    settings.ldap_password = "secret"
-    provider = LdapDirectoryProvider(settings=settings)
+    provider = LdapDirectoryProvider(settings=_ldap_settings())
     user = DirectoryUser(username="alice", dn="uid=alice,ou=users,dc=example,dc=com")
 
-    with patch.object(provider, "_read_description", return_value='@@biokey={"pending":"false"}'):
+    with patch.object(provider, "_fetch_profile", return_value=_UserProfile(groups=(), pending=False)):
         assert provider.is_pending(user) is False
 
 
 def test_ldap_is_pending_when_missing_biokey() -> None:
-    settings = MagicMock()
-    settings.ldap_uri = "ldaps://ldap.example.com"
-    settings.ldap_bind_dn = "cn=admin"
-    settings.ldap_password = "secret"
-    provider = LdapDirectoryProvider(settings=settings)
+    provider = LdapDirectoryProvider(settings=_ldap_settings())
     user = DirectoryUser(username="alice", dn="uid=alice,ou=users,dc=example,dc=com")
 
-    with patch.object(provider, "_read_description", return_value="no biokey"):
+    with patch.object(provider, "_fetch_profile", return_value=_UserProfile(groups=(), pending=False)):
         assert provider.is_pending(user) is False
 
 
 def test_ldap_is_pending_fail_closed_on_error() -> None:
-    settings = MagicMock()
-    settings.ldap_uri = "ldaps://ldap.example.com"
-    settings.ldap_bind_dn = "cn=admin"
-    settings.ldap_password = "secret"
-    provider = LdapDirectoryProvider(settings=settings)
+    provider = LdapDirectoryProvider(settings=_ldap_settings())
     user = DirectoryUser(username="alice", dn="uid=alice,ou=users,dc=example,dc=com")
 
-    with patch.object(provider, "_read_description", side_effect=RuntimeError("ldap down")):
+    with patch.object(provider, "_fetch_profile", side_effect=RuntimeError("ldap down")):
         assert provider.is_pending(user) is True
